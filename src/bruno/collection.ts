@@ -116,12 +116,16 @@ export class CollectionManager {
   }
 
   /**
-   * List all .bru files in a collection
+   * List all .bru files in a collection (with limits to prevent heap overflow)
    */
   async listRequests(collectionPath: string): Promise<string[]> {
     try {
       const bruFiles: string[] = [];
-      await this.findBruFiles(collectionPath, bruFiles);
+      const visitedPaths = new Set<string>();
+      const MAX_FILES = 100000;
+      const MAX_DEPTH = 50;
+      
+      await this.findBruFiles(collectionPath, bruFiles, visitedPaths, 0, MAX_DEPTH, MAX_FILES);
       return bruFiles.sort();
 
     } catch (error) {
@@ -154,28 +158,30 @@ export class CollectionManager {
   }
 
   /**
-   * Get collection statistics
+   * Get collection statistics with memory-efficient counting
    */
   async getCollectionStats(collectionPath: string): Promise<{
     totalRequests: number;
     requestsByMethod: Record<string, number>;
     folders: string[];
     environments: string[];
+    limitReached?: boolean;
   }> {
     try {
       const requests = await this.listRequests(collectionPath);
       const folders = await this.listFolders(collectionPath);
       const environments = await this.listEnvironments(collectionPath);
 
-      // Count requests by method (would need to parse .bru files)
       const requestsByMethod: Record<string, number> = {};
+      const limitReached = requests.length >= 100000;
       
-      // For now, return basic stats
+      // Return stats with indication of limit
       return {
         totalRequests: requests.length,
         requestsByMethod,
-        folders,
-        environments
+        folders: folders.slice(0, 1000), // Limit folder list
+        environments: environments.slice(0, 1000), // Limit environment list
+        limitReached
       };
 
     } catch (error) {
@@ -316,19 +322,63 @@ Created on: ${new Date().toISOString()}
   }
 
   /**
-   * Recursively find all .bru files
+   * Recursively find all .bru files with cycle detection and depth limits
+   * Prevents heap overflow from circular symlinks and deep directories
    */
-  private async findBruFiles(dirPath: string, bruFiles: string[]): Promise<void> {
-    const entries = await fs.readdir(dirPath, { withFileTypes: true });
+  private async findBruFiles(
+    dirPath: string, 
+    bruFiles: string[],
+    visitedPaths: Set<string>,
+    currentDepth: number,
+    maxDepth: number,
+    maxFiles: number
+  ): Promise<void> {
+    // Stop if we've exceeded the maximum depth
+    if (currentDepth > maxDepth) {
+      console.error(`Warning: Directory depth exceeded maximum of ${maxDepth} at ${dirPath}`);
+      return;
+    }
 
-    for (const entry of entries) {
-      const fullPath = join(dirPath, entry.name);
+    // Stop if we've collected too many files (prevent heap overflow)
+    if (bruFiles.length >= maxFiles) {
+      console.error(`Warning: Maximum file limit (${maxFiles}) reached. Stopping collection.`);
+      return;
+    }
 
-      if (entry.isDirectory() && entry.name !== 'node_modules' && entry.name !== '.git') {
-        await this.findBruFiles(fullPath, bruFiles);
-      } else if (entry.isFile() && entry.name.endsWith('.bru')) {
-        bruFiles.push(fullPath);
+    // Get real path to detect cycles
+    let realPath: string;
+    try {
+      realPath = await fs.realpath(dirPath);
+    } catch {
+      realPath = dirPath;
+    }
+
+    // Detect circular references
+    if (visitedPaths.has(realPath)) {
+      return; // Skip already visited directories
+    }
+    visitedPaths.add(realPath);
+
+    try {
+      const entries = await fs.readdir(dirPath, { withFileTypes: true });
+
+      for (const entry of entries) {
+        // Stop if we've hit the file limit
+        if (bruFiles.length >= maxFiles) {
+          break;
+        }
+
+        const fullPath = join(dirPath, entry.name);
+
+        if (entry.isDirectory() && entry.name !== 'node_modules' && entry.name !== '.git' && entry.name !== '.hg') {
+          await this.findBruFiles(fullPath, bruFiles, visitedPaths, currentDepth + 1, maxDepth, maxFiles);
+        } else if (entry.isFile() && entry.name.endsWith('.bru')) {
+          bruFiles.push(fullPath);
+        }
       }
+    } catch (error) {
+      console.error(`Error reading directory ${dirPath}:`, error);
+      // Continue with other directories on error
     }
   }
 
