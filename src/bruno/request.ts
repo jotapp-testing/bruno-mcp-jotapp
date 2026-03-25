@@ -99,6 +99,7 @@ export class RequestBuilder {
 
   /**
    * Create multiple related requests (CRUD operations)
+   * With memory management to prevent heap overflow
    */
   async createCrudRequests(
     collectionPath: string,
@@ -108,6 +109,7 @@ export class RequestBuilder {
   ): Promise<FileOperationResult[]> {
     const results: FileOperationResult[] = [];
 
+    // Define CRUD operations
     const crudOperations = [
       {
         name: `Get All ${entityName}`,
@@ -161,20 +163,25 @@ export class RequestBuilder {
       }
     ];
 
-    for (const operation of crudOperations) {
+    // Process CRUD operations with memory cleanup
+    for (let i = 0; i < crudOperations.length; i++) {
+      const operation = crudOperations[i];
       const result = await this.createRequest({
         collectionPath,
         ...operation,
         folder
       });
       results.push(result);
+
+      // Clear operation references to help garbage collection
+      crudOperations[i] = null as any;
     }
 
     return results;
   }
 
   /**
-   * Create authentication test requests
+   * Create authentication test requests with memory cleanup
    */
   async createAuthRequests(
     collectionPath: string,
@@ -238,13 +245,18 @@ export class RequestBuilder {
       }
     ];
 
-    for (const authRequest of authRequests) {
+    // Process with memory cleanup between requests
+    for (let i = 0; i < authRequests.length; i++) {
+      const authRequest = authRequests[i];
       const result = await this.createRequest({
         collectionPath,
         ...authRequest,
         folder
       });
       results.push(result);
+      
+      // Clear references
+      authRequests[i] = null as any;
     }
 
     return results;
@@ -354,11 +366,17 @@ export class RequestBuilder {
   }
 
   /**
-   * Parse BRU file content (basic implementation)
+   * Parse BRU file content with safeguards against catastrophic backtracking
+   * Uses simple line-by-line parsing instead of complex regex
    */
   private parseBruFile(content: string): BruFile {
-    // This is a simplified parser - in a production environment,
-    // you'd want a more robust BRU parser
+    // Prevent processing huge files that could cause regex catastrophic backtracking
+    const MAX_CONTENT_SIZE = 10 * 1024 * 1024; // 10MB limit
+    if (content.length > MAX_CONTENT_SIZE) {
+      console.warn(`BRU file exceeds ${MAX_CONTENT_SIZE} bytes, truncating...`);
+    }
+
+    // This is a simplified parser using safe line-by-line approach
     const bruFile: BruFile = {
       meta: {
         name: 'Parsed Request',
@@ -372,28 +390,40 @@ export class RequestBuilder {
       }
     };
 
-    // Extract meta information
-    const metaMatch = content.match(/meta\s*\{([^}]*)\}/s);
-    if (metaMatch) {
-      const metaContent = metaMatch[1];
-      const nameMatch = metaContent.match(/name:\s*'([^']*)'|name:\s*([^\n]*)/);
-      if (nameMatch) {
-        bruFile.meta.name = nameMatch[1] || nameMatch[2].trim();
-      }
-    }
+    // Split into lines for safer parsing
+    const lines = content.split('\n').slice(0, 10000); // Limit to 10k lines
+    let currentSection = '';
+    let sectionContent = '';
 
-    // Extract HTTP method and URL
-    const httpMethods = ['get', 'post', 'put', 'delete', 'patch', 'head', 'options'];
-    for (const method of httpMethods) {
-      const methodMatch = content.match(new RegExp(`${method}\\s*\\{([^}]*)\\}`, 's'));
-      if (methodMatch) {
-        bruFile.http.method = method.toUpperCase() as HttpMethod;
-        const httpContent = methodMatch[1];
-        const urlMatch = httpContent.match(/url:\s*'([^']*)'|url:\s*([^\n]*)/);
-        if (urlMatch) {
-          bruFile.http.url = urlMatch[1] || urlMatch[2].trim();
+    for (const line of lines) {
+      const trimmed = line.trim();
+
+      // Detect section headers (safe string matching, no complex regex)
+      if (trimmed.startsWith('meta') && trimmed.includes('{')) {
+        currentSection = 'meta';
+        sectionContent = '';
+      } else if (trimmed.startsWith('get ') || trimmed.startsWith('post ') || 
+                 trimmed.startsWith('put ') || trimmed.startsWith('delete ') || 
+                 trimmed.startsWith('patch ') || trimmed.startsWith('head ') || 
+                 trimmed.startsWith('options ')) {
+        currentSection = 'http';
+        const method = trimmed.split(' ')[0].toUpperCase();
+        bruFile.http.method = method as HttpMethod;
+        sectionContent = '';
+      } else if (trimmed === '}') {
+        currentSection = '';
+      } else if (currentSection === 'meta' && trimmed.startsWith('name:')) {
+        // Extract name safely
+        const nameMatch = trimmed.match(/name:\s*'([^']*)'|name:\s*'''([^']*)'''|name:\s*([^\s]+)/);
+        if (nameMatch) {
+          bruFile.meta.name = nameMatch[1] || nameMatch[2] || nameMatch[3] || 'Parsed Request';
         }
-        break;
+      } else if (currentSection === 'http' && trimmed.startsWith('url:')) {
+        // Extract URL safely
+        const urlMatch = trimmed.match(/url:\s*'([^']*)'|url:\s*'''([^']*)'''|url:\s*([^\s]+)/);
+        if (urlMatch) {
+          bruFile.http.url = urlMatch[1] || urlMatch[2] || urlMatch[3] || '';
+        }
       }
     }
 

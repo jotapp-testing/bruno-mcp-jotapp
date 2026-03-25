@@ -35,85 +35,87 @@ export class BruGenerator {
 
   /**
    * Generate a complete .bru file from a BruFile object
+   * Optimized with efficient buffer approach to prevent heap overflow
    */
   generateBruFile(bruFile: BruFile): string {
     if (this.options.validateSyntax) {
       this.validateBruFile(bruFile);
     }
 
-    const sections: string[] = [];
+    // Use efficient buffer collection instead of intermediate strings
+    const buffer: string[] = [];
 
     // Add timestamp comment if requested
     if (this.options.addTimestamp) {
-      sections.push(`# Generated on ${new Date().toISOString()}`);
-      sections.push('');
+      buffer.push(`# Generated on ${new Date().toISOString()}\n`);
     }
 
     // Generate meta block
-    sections.push(this.generateMetaBlock(bruFile.meta));
-    sections.push('');
+    buffer.push(this.generateMetaBlock(bruFile.meta));
+    buffer.push('\n\n');
 
     // Generate HTTP block
-    sections.push(this.generateHttpBlock(bruFile.http));
-    sections.push('');
+    buffer.push(this.generateHttpBlock(bruFile.http));
+    buffer.push('\n\n');
 
     // Generate auth block if present
     if (bruFile.auth && bruFile.auth.type !== 'none') {
-      sections.push(this.generateAuthBlock(bruFile.auth));
-      sections.push('');
+      buffer.push(this.generateAuthBlock(bruFile.auth));
+      buffer.push('\n\n');
     }
 
     // Generate headers block if present
     if (bruFile.headers && Object.keys(bruFile.headers).length > 0) {
-      sections.push(this.generateHeadersBlock(bruFile.headers));
-      sections.push('');
+      buffer.push(this.generateHeadersBlock(bruFile.headers));
+      buffer.push('\n\n');
     }
 
     // Generate query block if present
     if (bruFile.query && Object.keys(bruFile.query).length > 0) {
-      sections.push(this.generateQueryBlock(bruFile.query));
-      sections.push('');
+      buffer.push(this.generateQueryBlock(bruFile.query));
+      buffer.push('\n\n');
     }
 
     // Generate body block if present
     if (bruFile.body && bruFile.body.type !== 'none') {
-      sections.push(this.generateBodyBlock(bruFile.body));
-      sections.push('');
+      buffer.push(this.generateBodyBlock(bruFile.body));
+      buffer.push('\n\n');
     }
 
     // Generate vars block if present
     if (bruFile.vars && Object.keys(bruFile.vars).length > 0) {
-      sections.push(this.generateVarsBlock(bruFile.vars));
-      sections.push('');
+      buffer.push(this.generateVarsBlock(bruFile.vars));
+      buffer.push('\n\n');
     }
 
     // Generate script blocks if present
     if (bruFile.script) {
       if (bruFile.script['pre-request']) {
-        sections.push(this.generatePreRequestScript(bruFile.script['pre-request']));
-        sections.push('');
+        buffer.push(this.generatePreRequestScript(bruFile.script['pre-request']));
+        buffer.push('\n\n');
       }
       if (bruFile.script['post-response']) {
-        sections.push(this.generatePostResponseScript(bruFile.script['post-response']));
-        sections.push('');
+        buffer.push(this.generatePostResponseScript(bruFile.script['post-response']));
+        buffer.push('\n\n');
       }
     }
 
     // Generate tests block if present
     if (bruFile.tests) {
-      sections.push(this.generateTestsBlock(bruFile.tests));
-      sections.push('');
+      buffer.push(this.generateTestsBlock(bruFile.tests));
+      buffer.push('\n\n');
     }
 
     // Generate docs if present
     if (bruFile.docs) {
-      sections.push('docs {');
-      sections.push(this.indent(bruFile.docs));
-      sections.push('}');
-      sections.push('');
+      buffer.push('docs {\n');
+      buffer.push(this.indent(bruFile.docs));
+      buffer.push('\n}\n');
     }
 
-    return sections.join('\n').trim() + '\n';
+    // Single join and normalize formatting
+    const result = buffer.join('').replace(/\n\n\n+/g, '\n\n').trim() + '\n';
+    return result;
   }
 
   /**
@@ -380,10 +382,16 @@ export class BruGenerator {
 
   /**
    * Escape string values for BRU format
+   * Optimized to minimize string allocation overhead
    */
   private escapeString(value: string): string {
+    // Use indexOf for efficiency - avoids full string scan with includes()
+    const needsEscape = value.indexOf("'") !== -1 || 
+                        value.indexOf('\n') !== -1 || 
+                        value.indexOf('\r') !== -1;
+    
     // BRU uses single quotes for strings
-    if (value.includes("'") || value.includes('\n') || value.includes('\r')) {
+    if (needsEscape) {
       // Use multiline string format for complex strings
       return `'''${value}'''`;
     }

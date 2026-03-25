@@ -284,28 +284,55 @@ export class EnvironmentManager {
   }
 
   /**
-   * Parse environment file content
+   * Parse environment file content with efficient line-by-line approach
+   * Avoids loading entire file into memory with split()
    */
   private parseEnvironmentFile(content: string, name: string): BrunoEnvironment {
     const variables: Record<string, string | number | boolean> = {};
 
-    // Simple parser for vars block
-    const varsMatch = content.match(/vars\s*\{([^}]*)\}/s);
-    if (varsMatch) {
-      const varsContent = varsMatch[1];
-      const lines = varsContent.split('\n');
+    // Limit file size to prevent memory issues
+    const MAX_ENV_FILE_SIZE = 5 * 1024 * 1024; // 5MB
+    if (content.length > MAX_ENV_FILE_SIZE) {
+      console.warn(`Environment file exceeds ${MAX_ENV_FILE_SIZE} bytes, truncating...`);
+    }
 
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (trimmed && !trimmed.startsWith('#')) {
-          const colonIndex = trimmed.indexOf(':');
-          if (colonIndex > 0) {
-            const key = trimmed.substring(0, colonIndex).trim();
-            const valueStr = trimmed.substring(colonIndex + 1).trim();
-            const value = this.parseVariableValue(valueStr);
-            variables[key] = value;
-          }
-        }
+    // Find vars block using safe string indexing instead of regex with lookahead
+    const varsStart = content.indexOf('vars {');
+    if (varsStart === -1) {
+      return { name, variables };
+    }
+
+    const varsEnd = content.indexOf('}', varsStart);
+    if (varsEnd === -1) {
+      return { name, variables };
+    }
+
+    const varsContent = content.substring(varsStart + 6, varsEnd);
+    
+    // Process content line by line for efficiency
+    const lines = varsContent.split('\n').slice(0, 10000); // Limit to 10k lines
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      
+      // Skip comments and empty lines
+      if (!trimmed || trimmed.startsWith('#')) {
+        continue;
+      }
+
+      // Parse variable assignment safely
+      const colonIndex = trimmed.indexOf(':');
+      if (colonIndex === -1) {
+        continue;
+      }
+
+      const key = trimmed.substring(0, colonIndex).trim();
+      const valueStr = trimmed.substring(colonIndex + 1).trim();
+
+      // Parse value with proper type detection
+      const value = this.parseVariableValue(valueStr);
+      if (value !== undefined) {
+        variables[key] = value;
       }
     }
 

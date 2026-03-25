@@ -316,7 +316,7 @@ export class BrunoMcpServer {
   }
 
   /**
-   * Tool: create_test_suite
+   * Tool: create_test_suite with memory-efficient batch processing
    */
   private setupCreateTestSuiteTool(): void {
     this.server.registerTool(
@@ -351,30 +351,60 @@ export class BrunoMcpServer {
       },
       async (args) => {
         try {
-          const results = [];
-          
-          for (let i = 0; i < args.requests.length; i++) {
-            const req = args.requests[i];
-            const input: CreateRequestInput = {
-              collectionPath: args.collectionPath,
-              name: req.name,
-              method: req.method as HttpMethod,
-              url: req.url,
-              headers: req.headers,
-              body: req.body ? {
-                type: req.body.type as BodyType,
-                content: req.body.content
-              } : undefined,
-              auth: req.auth ? {
-                type: req.auth.type as AuthType,
-                config: req.auth.config
-              } : undefined,
-              folder: req.folder || args.suiteName,
-              sequence: i + 1
+          // Limit test suite size to prevent heap overflow
+          const MAX_SUITE_SIZE = 1000;
+          if (args.requests.length > MAX_SUITE_SIZE) {
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: `❌ Test suite exceeds maximum of ${MAX_SUITE_SIZE} requests (provided: ${args.requests.length})`
+                }
+              ],
+              isError: true
             };
+          }
 
-            const result = await this.requestBuilder.createRequest(input);
-            results.push(result);
+          const results = [];
+          const BATCH_SIZE = 50; // Process in batches to manage memory
+          
+          for (let i = 0; i < args.requests.length; i += BATCH_SIZE) {
+            const batch = args.requests.slice(i, i + BATCH_SIZE);
+            const batchResults = [];
+
+            for (let j = 0; j < batch.length; j++) {
+              const req = batch[j];
+              let input: CreateRequestInput = {
+                collectionPath: args.collectionPath,
+                name: req.name,
+                method: req.method as HttpMethod,
+                url: req.url,
+                headers: req.headers,
+                body: req.body ? {
+                  type: req.body.type as BodyType,
+                  content: req.body.content
+                } : undefined,
+                auth: req.auth ? {
+                  type: req.auth.type as AuthType,
+                  config: req.auth.config
+                } : undefined,
+                folder: req.folder || args.suiteName,
+                sequence: i + j + 1
+              };
+
+              const result = await this.requestBuilder.createRequest(input);
+              batchResults.push(result);
+              
+              // Clear references to free memory
+              input = null as any;
+            }
+
+            results.push(...batchResults);
+            
+            // Trigger garbage collection between batches if available
+            if (global.gc) {
+              global.gc();
+            }
           }
 
           const successCount = results.filter(r => r.success).length;
